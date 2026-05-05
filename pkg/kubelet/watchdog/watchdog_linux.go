@@ -22,6 +22,7 @@ package watchdog
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -140,12 +141,12 @@ func (hc *healthChecker) Start(ctx context.Context) {
 	klog.InfoS("Starting systemd watchdog with interval", "interval", hc.interval)
 
 	go wait.UntilWithContext(ctx, func(ctx context.Context) {
-		if err := hc.doCheck(); err != nil {
+		if err := hc.doCheck(ctx); err != nil {
 			klog.ErrorS(err, "Do not notify watchdog this iteration as the kubelet is reportedly not healthy")
 			return
 		}
 
-		err := wait.ExponentialBackoffWithContext(ctx, hc.retryBackoff, func(_ context.Context) (bool, error) {
+		err := wait.ExponentialBackoffWithContext(ctx, hc.retryBackoff, func(ctx context.Context) (bool, error) {
 			ack, err := hc.watchdog.SdNotify(false)
 			if err != nil {
 				klog.ErrorS(err, "Failed to notify systemd watchdog, retrying")
@@ -164,10 +165,24 @@ func (hc *healthChecker) Start(ctx context.Context) {
 	}, hc.interval)
 }
 
-func (hc *healthChecker) doCheck() error {
-	for _, hc := range hc.getHealthCheckers() {
-		if err := hc.Check(nil); err != nil {
-			return fmt.Errorf("checker %s failed: %w", hc.Name(), err)
+func (hc *healthChecker) doCheck(ctx context.Context) error {
+	for _, checker := range hc.getHealthCheckers() {
+		err := func() error {
+			checkCtx, cancel := context.WithTimeout(ctx, hc.interval/4)
+			defer cancel()
+
+			req, err := http.NewRequestWithContext(checkCtx, "GET", "/healthz", nil)
+			if err != nil {
+				return fmt.Errorf("failed to create request for checker %s: %w", checker.Name(), err)
+			}
+
+			if err := checker.Check(req); err != nil {
+				return fmt.Errorf("checker %s failed: %w", checker.Name(), err)
+			}
+			return nil
+		}()
+		if err != nil {
+			return err
 		}
 	}
 	return nil

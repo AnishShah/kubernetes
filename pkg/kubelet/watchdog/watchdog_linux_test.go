@@ -35,10 +35,18 @@ import (
 
 // Mock syncLoopHealthChecker
 type mockSyncLoopHealthChecker struct {
-	healthCheckErr error
+	healthCheckErr   error
+	healthCheckDelay time.Duration
 }
 
 func (m *mockSyncLoopHealthChecker) SyncLoopHealthCheck(req *http.Request) error {
+	if m.healthCheckDelay > 0 {
+		select {
+		case <-time.After(m.healthCheckDelay):
+		case <-req.Context().Done():
+			return req.Context().Err()
+		}
+	}
 	return m.healthCheckErr
 }
 
@@ -97,13 +105,14 @@ func TestNewHealthChecker(t *testing.T) {
 func TestHealthCheckerStart(t *testing.T) {
 	// Test cases
 	tests := []struct {
-		name           string
-		enabledVal     time.Duration
-		noCheckers     bool
-		healthCheckErr error
-		notifyAck      bool
-		notifyErr      error
-		expectedLogs   []string
+		name             string
+		enabledVal       time.Duration
+		noCheckers       bool
+		healthCheckErr   error
+		healthCheckDelay time.Duration
+		notifyAck        bool
+		notifyErr        error
+		expectedLogs     []string
 	}{
 		{
 			name:           "Watchdog enabled and notify succeeds",
@@ -146,6 +155,13 @@ func TestHealthCheckerStart(t *testing.T) {
 			expectedLogs: []string{
 				"Starting systemd watchdog with interval", "Watchdog plugin notified"},
 		},
+		{
+			name:             "Watchdog enabled and health check stalls",
+			enabledVal:       interval,
+			healthCheckDelay: 2 * interval,
+			notifyAck:        true,
+			expectedLogs:     []string{"Starting systemd watchdog with interval", "checker syncloop failed", "context deadline exceeded"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -177,7 +193,10 @@ func TestHealthCheckerStart(t *testing.T) {
 				t.Fatalf("NewHealthChecker() failed: %v", err)
 			}
 			if !tt.noCheckers {
-				hc.SetHealthCheckers(&mockSyncLoopHealthChecker{healthCheckErr: tt.healthCheckErr}, nil)
+				hc.SetHealthCheckers(&mockSyncLoopHealthChecker{
+					healthCheckErr:   tt.healthCheckErr,
+					healthCheckDelay: tt.healthCheckDelay,
+				}, nil)
 			}
 
 			// Start the health checker
