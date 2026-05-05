@@ -147,17 +147,34 @@ func (hc *healthChecker) Start(ctx context.Context) {
 		}
 
 		err := wait.ExponentialBackoffWithContext(ctx, hc.retryBackoff, func(ctx context.Context) (bool, error) {
-			ack, err := hc.watchdog.SdNotify(false)
-			if err != nil {
-				klog.ErrorS(err, "Failed to notify systemd watchdog, retrying")
+			var ack bool
+			var err error
+
+			notifyCtx, cancel := context.WithTimeout(ctx, hc.interval/4)
+			defer cancel()
+
+			done := make(chan struct{})
+			go func() {
+				ack, err = hc.watchdog.SdNotify(false)
+				close(done)
+			}()
+
+			select {
+			case <-done:
+				if err != nil {
+					klog.ErrorS(err, "Failed to notify systemd watchdog, retrying")
+					return false, nil
+				}
+				if !ack {
+					return false, fmt.Errorf("failed to notify systemd watchdog, notification not supported - (i.e. NOTIFY_SOCKET is unset)")
+				}
+
+				klog.V(5).InfoS("Watchdog plugin notified", "acknowledgment", ack, "state", daemon.SdNotifyWatchdog)
+				return true, nil
+			case <-notifyCtx.Done():
+				klog.ErrorS(notifyCtx.Err(), "Failed to notify systemd watchdog within timeout, retrying")
 				return false, nil
 			}
-			if !ack {
-				return false, fmt.Errorf("failed to notify systemd watchdog, notification not supported - (i.e. NOTIFY_SOCKET is unset)")
-			}
-
-			klog.V(5).InfoS("Watchdog plugin notified", "acknowledgment", ack, "state", daemon.SdNotifyWatchdog)
-			return true, nil
 		})
 		if err != nil {
 			klog.ErrorS(err, "Failed to notify watchdog")

@@ -52,10 +52,11 @@ func (m *mockSyncLoopHealthChecker) SyncLoopHealthCheck(req *http.Request) error
 
 // Mock WatchdogClient
 type mockWatchdogClient struct {
-	enabledVal time.Duration
-	enabledErr error
-	notifyAck  bool
-	notifyErr  error
+	enabledVal  time.Duration
+	enabledErr  error
+	notifyAck   bool
+	notifyErr   error
+	notifyDelay time.Duration
 }
 
 func (m *mockWatchdogClient) SdWatchdogEnabled(unsetEnvironment bool) (time.Duration, error) {
@@ -63,6 +64,9 @@ func (m *mockWatchdogClient) SdWatchdogEnabled(unsetEnvironment bool) (time.Dura
 }
 
 func (m *mockWatchdogClient) SdNotify(unsetEnvironment bool) (bool, error) {
+	if m.notifyDelay > 0 {
+		time.Sleep(m.notifyDelay)
+	}
 	return m.notifyAck, m.notifyErr
 }
 
@@ -112,6 +116,7 @@ func TestHealthCheckerStart(t *testing.T) {
 		healthCheckDelay time.Duration
 		notifyAck        bool
 		notifyErr        error
+		notifyDelay      time.Duration
 		expectedLogs     []string
 	}{
 		{
@@ -162,6 +167,13 @@ func TestHealthCheckerStart(t *testing.T) {
 			notifyAck:        true,
 			expectedLogs:     []string{"Starting systemd watchdog with interval", "checker syncloop failed", "context deadline exceeded"},
 		},
+		{
+			name:         "Watchdog enabled and notify stalls",
+			enabledVal:   interval,
+			notifyDelay:  2 * interval,
+			notifyAck:    true,
+			expectedLogs: []string{"Starting systemd watchdog with interval", "Failed to notify systemd watchdog within timeout"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -182,9 +194,10 @@ func TestHealthCheckerStart(t *testing.T) {
 
 			// Mock SdWatchdogEnabled to return a valid value
 			mockClient := &mockWatchdogClient{
-				enabledVal: tt.enabledVal,
-				notifyAck:  tt.notifyAck,
-				notifyErr:  tt.notifyErr,
+				enabledVal:  tt.enabledVal,
+				notifyAck:   tt.notifyAck,
+				notifyErr:   tt.notifyErr,
+				notifyDelay: tt.notifyDelay,
 			}
 
 			// Create a healthChecker
